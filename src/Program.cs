@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.ComponentModel;
 using System.Drawing;
 using System.Diagnostics;
@@ -165,7 +165,7 @@ namespace WindowPeek
                 return;
             }
             StopWatching();
-            try { preview.Attach(item.Handle, item.ProcessName, item.SessionGameMode); }
+            try { preview.Attach(item.Handle, item.ProcessName, item.SessionInputMode); }
             catch (COMException ex)
             {
                 picker.Show();
@@ -192,6 +192,8 @@ namespace WindowPeek
                 tray.ShowBalloonTip(2500, "WindowPeek", "目标窗口已关闭。可从托盘重新选择。", ToolTipIcon.Info);
                 return;
             }
+            if (preview.ForegroundInteraction && Native.IsWindowVisible(target.Handle) &&
+                !Native.IsIconic(target.Handle) && !Native.IsCloaked(target.Handle)) return;
             IntPtr front = Native.GetForegroundWindow();
             if (front!=lastForeground)
             {

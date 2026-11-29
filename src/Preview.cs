@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.ComponentModel;
 using System.Drawing;
 using System.Runtime.InteropServices;
@@ -19,7 +19,8 @@ namespace WindowPeek
         private readonly ToolTip tips = new ToolTip { ShowAlways = true, InitialDelay = 450 };
         private Rectangle frame, content, dragStart;
         private Size lastSourceSize;
-        private bool targetHigher, gameMode, inputBound;
+        private bool targetHigher, gameMode, foregroundMode, inputBound;
+        internal bool ForegroundInteraction { get { return gameInput!=null && gameInput.ForegroundInteraction; } }
         private Point pressScreen;
         private bool displayed, customFrame, armed, dragging, pendingClick, pressed;
         private Edge dragEdge;
@@ -88,9 +89,16 @@ namespace WindowPeek
         private int Dpi { get { return Math.Max(96, (int)Native.GetDpiForWindow(Handle)); } }
         private int Px(int dip) { return HoverBar.Px(dip, Dpi); }
 
-        internal void Attach(IntPtr hwnd, string processName = null, bool? sessionGameMode = null)
+        internal void Attach(IntPtr hwnd, string processName = null, InputMode? sessionMode = null)
         {
             Detach();
+            InputMode mode = sessionMode ?? GameCompatibility.ReadMode(processName);
+            foregroundMode = mode==InputMode.ForegroundGame;
+            gameMode = mode!=InputMode.Standard;
+            // Set uniform opacity before the first preview frame. On entry only hit testing changes.
+            if (foregroundMode && (!Native.SetExtendedStyleFlag(Handle,Native.LayeredStyle,true) ||
+                !Native.SetLayeredWindowAttributes(Handle,0,255,2)))
+                throw new COMException("无法准备画中画窗口。");
             CheckDwm(Native.DwmRegisterThumbnail(Handle, hwnd, out thumbnail));
             source = hwnd;
             sizeKey = processName;
@@ -100,8 +108,7 @@ namespace WindowPeek
             Native.GetWindowThreadProcessId(hwnd, out sourcePid);
             int selfLevel = IntegrityLevel.Read(selfPid);
             targetHigher = selfLevel >= 0 && IntegrityLevel.Read(sourcePid) > selfLevel;
-            gameMode = sessionGameMode ?? GameCompatibility.Read(processName);
-            pointer = new MappedPointer(hwnd, gameMode);
+            pointer = new MappedPointer(hwnd, gameMode && !foregroundMode);
             pointer.Rejected += delegate(string reason,bool denied) { CancelInteraction(); ReportProblem(reason,denied); };
             if (!inputBound)
             {
@@ -113,7 +120,11 @@ namespace WindowPeek
                 gameInput.DesktopEntered += ResumeProjection;
                 gameInput.Down += delegate(Point p)
                 {
-                    if (armed && !pendingClick) pendingClick = pointer.Press(content, p);
+                    if (armed && !pendingClick)
+                    {
+                        if (foregroundMode) pendingClick = gameInput.ForegroundButton(p,true);
+                        else pendingClick = pointer.Press(content,p);
+                    }
                 };
                 gameInput.Up += delegate(Point p) { if (pendingClick) CompleteClick(p); };
                 gameInput.Failed += delegate(string reason,bool denied) { CancelInteraction(); ReportProblem(reason,denied); };
@@ -237,7 +248,7 @@ namespace WindowPeek
         private void MoveInGame(Point p)
         {
             if (!armed || pointer == null || !content.Contains(p)) return;
-            if (!pendingClick && !pointer.Move(content,p)) return;
+            if (!foregroundMode && !pendingClick && !pointer.Move(content,p)) return;
             if (!reportedHint || lastGrab != gameInput.GrabMode)
             {
                 reportedHint = true;
@@ -268,7 +279,7 @@ namespace WindowPeek
             endingProjection=true;
             try
             {
-                if (Projecting) gameInput.Suspend(true);
+                if (Projecting) gameInput.Suspend(true,foregroundMode);
                 else gameInput.StopKeyboard();
                 pointer.Leave();
                 pointer.End();
@@ -287,11 +298,16 @@ namespace WindowPeek
 
         internal void RestoreForegroundInput()
         {
-            if (pointer != null) pointer.RestoreForegroundInput();
+            if (!foregroundMode && pointer != null) pointer.RestoreForegroundInput();
         }
 
         private void CompleteClick(Point endpoint)
         {
+            if (foregroundMode)
+            {
+                if (gameInput.ForegroundButton(endpoint,false)) gameInput.FinishAfterButtonUp();
+                return;
+            }
             pendingClick = armed = false;
             gameInput.StopKeyboard();
             bool accepted = pointer.Release(content,endpoint);
@@ -410,9 +426,14 @@ namespace WindowPeek
         {
             paused = reportedHint = false;
             gameInput.SnapshotClip();
-            if (!gameInput.Start(frame,source,point,Dpi,pointer.Begin))
+            if (!gameInput.Start(frame,source,point,Dpi,pointer.Begin,foregroundMode ? Handle : IntPtr.Zero, foregroundMode ? bar.Handle : IntPtr.Zero))
             {
                 if (!armed) return; // The target already reported a more specific input error.
+                if (gameInput.Paused && gameInput.StartError==null)
+                {
+                    paused=true;
+                    return;
+                }
                 CancelInteraction();
                 ReportProblem(gameInput.StartError);
                 return;
@@ -536,6 +557,8 @@ namespace WindowPeek
             if (gameInput!=null) gameInput.TrackCursor(IntPtr.Zero);
             if (pointer != null) { pointer.Dispose(); pointer = null; }
             if (thumbnail != IntPtr.Zero) { Native.DwmUnregisterThumbnail(thumbnail); thumbnail = IntPtr.Zero; }
+            if (foregroundMode && IsHandleCreated) Native.SetExtendedStyleFlag(Handle,Native.LayeredStyle,false);
+            foregroundMode=false;
             source = IntPtr.Zero;
             customFrame = false;
         }

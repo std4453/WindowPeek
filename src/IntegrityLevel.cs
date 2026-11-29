@@ -15,7 +15,7 @@ namespace WindowPeek
         [DllImport("kernel32",CharSet=CharSet.Unicode)]
         private static extern bool QueryFullProcessImageName(IntPtr process,uint flags,System.Text.StringBuilder path,ref uint length);
 
-        internal static string ReadName(uint pid)
+        internal static string ReadImagePath(uint pid)
         {
             IntPtr process=OpenProcess(0x1000,false,pid);
             if (process==IntPtr.Zero) return null;
@@ -23,7 +23,7 @@ namespace WindowPeek
             {
                 var path=new System.Text.StringBuilder(32768);
                 uint length=(uint)path.Capacity;
-                return QueryFullProcessImageName(process,0,path,ref length) ? System.IO.Path.GetFileNameWithoutExtension(path.ToString()) : null;
+                return QueryFullProcessImageName(process,0,path,ref length) ? path.ToString() : null;
             }
             finally { CloseHandle(process); }
         }

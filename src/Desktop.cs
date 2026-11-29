@@ -23,6 +23,22 @@ namespace WindowPeek
         [StructLayout(LayoutKind.Sequential)]
         private struct Blend { public byte Op, Flags, Alpha, Format; }
 
+        internal const int LayeredStyle = 0x80000;
+        internal const int TransparentStyle = 0x20;
+        [DllImport("user32")] internal static extern int GetWindowLongW(IntPtr hwnd, int index);
+        [DllImport("user32")] private static extern int SetWindowLongW(IntPtr hwnd, int index, int value);
+        [DllImport("user32")] internal static extern bool SetLayeredWindowAttributes(IntPtr hwnd,uint color,byte opacity,uint flags);
+
+        internal static bool SetExtendedStyleFlag(IntPtr hwnd,int flag,bool enabled)
+        {
+            const int extendedStyle = -20;
+            int before = GetWindowLongW(hwnd,extendedStyle);
+            int after = enabled ? before | flag : before & ~flag;
+            if (after == before) return true;
+            SetWindowLongW(hwnd,extendedStyle,after);
+            return (GetWindowLongW(hwnd,extendedStyle) & flag) == (after & flag);
+        }
+
         [DllImport("dwmapi")] internal static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int bytes);
         [DllImport("dwmapi")] internal static extern int DwmExtendFrameIntoClientArea(IntPtr hwnd, ref Margins margins);
         [DllImport("user32")] internal static extern bool GetClientRect(IntPtr hwnd, out Rect rect);

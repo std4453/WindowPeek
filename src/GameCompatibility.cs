@@ -6,6 +6,8 @@ using Microsoft.Win32;
 
 namespace WindowPeek
 {
+    internal enum InputMode { Standard, BackgroundGame, ForegroundGame }
+
     internal static class GameCompatibility
     {
         private const string Key = @"Software\WindowPeek\GameCompatibility";
@@ -28,32 +30,47 @@ namespace WindowPeek
             return name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? name.Substring(0, name.Length - 4) : name;
         }
 
-        internal static bool Read(string processName)
+        internal static InputMode ReadMode(string processName)
         {
             string app = AppKey(processName);
-            if (String.IsNullOrEmpty(app)) return false;
+            if (String.IsNullOrEmpty(app)) return InputMode.Standard;
             try
             {
                 using (var key = Registry.CurrentUser.OpenSubKey(Key))
                 {
                     object value = key == null ? null : key.GetValue(app);
-                    if (value is int && ((int)value == 0 || (int)value == 1)) return (int)value == 1;
+                    if (value is int)
+                    {
+                        switch ((int)value)
+                        {
+                            case 0: return InputMode.Standard;
+                            case 1: return GameDefault(app); // Older versions saved a compatibility checkbox.
+                            case 2: return InputMode.ForegroundGame;
+                            case 3: return InputMode.BackgroundGame;
+                        }
+                    }
                 }
             }
             catch (SecurityException) { }
             catch (UnauthorizedAccessException) { }
             catch (IOException) { }
-            return KnownClients.Contains(app);
+            return KnownClients.Contains(app) ? GameDefault(app) : InputMode.Standard;
         }
 
-        internal static bool Save(string processName, bool enabled)
+        private static InputMode GameDefault(string app)
+        {
+            return String.Equals(app,"ZenlessZoneZero",StringComparison.OrdinalIgnoreCase)
+                ? InputMode.ForegroundGame : InputMode.BackgroundGame;
+        }
+
+        internal static bool Save(string processName, InputMode mode)
         {
             string app = AppKey(processName);
             if (String.IsNullOrEmpty(app)) return false;
             try
             {
                 using (var key = Registry.CurrentUser.CreateSubKey(Key))
-                    key.SetValue(app, enabled ? 1 : 0, RegistryValueKind.DWord);
+                    key.SetValue(app, mode==InputMode.BackgroundGame ? 3 : (int)mode, RegistryValueKind.DWord);
                 return true;
             }
             catch (SecurityException) { return false; }

@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Drawing;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
@@ -28,6 +28,8 @@ namespace WindowPeek
         [DllImport("user32")] private static extern IntPtr CallNextHookEx(IntPtr hook, int code, IntPtr msg, IntPtr data);
         [DllImport("kernel32", CharSet=CharSet.Unicode)] private static extern IntPtr GetModuleHandle(string name);
         private const int ButtonMessage = 0x8027;
+        private const int CursorFrameMessage = 0x8028;
+        private bool cursorFramePending;
         private readonly MouseProc observe, observeKeys;
         private IntPtr keyboardHook, keyboardTarget, keyboardFront;
         private uint keyboardPid;
@@ -56,6 +58,89 @@ namespace WindowPeek
         private readonly Native.EventProc cursorChanged;
         private IntPtr cursorHook, cursorSource;
         private readonly CursorArrow arrow = new CursorArrow();
+        private readonly ForegroundDesktop foregroundDesktop = new ForegroundDesktop();
+        private int foregroundReleaseTime;
+        private bool finishingClick,foregroundPressQueued;
+        internal bool ForegroundInteraction { get { return foregroundDesktop.Open; } }
+        internal bool ForegroundButton(Point local,bool down)
+        {
+            Point mapped;
+            if (foregroundDesktop.Open && MappedPointer.Map(new Rectangle(Point.Empty,picture.Size),game.Size,GameHotspot(local),out mapped))
+            {
+                mapped.Offset(game.Location);
+                if (down)
+                {
+                    Rectangle? bounds=readClip();
+                    if (bounds.HasValue && bounds.Value.Contains(game)) MoveOwnedPoint(mapped,bounds.Value);
+                    dragWrites=dragReadbackChanges=0;
+                }
+                else if (ownsPoint && !MoveOwnedPoint(mapped,savedBounds)) ReleaseOwnedPoint();
+                bool exact=ownsPoint && readClip()==ownedBounds && readCursor()==mapped;
+                if (foregroundDesktop.Button(mapped,down,exact))
+                {
+                    if (InputTrace.Enabled) InputTrace.Write("foreground drag "+(down ? "down" : "up")+" local="+local+" mapped="+mapped+
+                        " readback="+readCursor()+" constrained="+exact+" moves="+dragWrites+" divergentReadbacks="+dragReadbackChanges);
+                    return true;
+                }
+            }
+            if (Failed!=null) Failed("映射位置没有命中游戏，或 Windows 未接受鼠标输入。",false);
+            return false;
+        }
+        internal void FinishAfterButtonUp()
+        {
+            finishingClick=true;
+            foregroundReleaseTime=Environment.TickCount;
+        }
+        // Keep the native hotspot at the current projection while a foreground
+        // game is dragging, and briefly at the desktop hotspot on handoff.
+        private readonly Func<Rectangle,bool> writeClip;
+        private Rectangle savedBounds,ownedBounds;
+        private bool ownsPoint,desktopGuard;
+        private const int HandoffMilliseconds=64;
+        private int dragWrites,dragReadbackChanges;
+
+        private static Point Limit(Point p,Rectangle r)
+        {
+            return new Point(Math.Max(r.Left,Math.Min(p.X,r.Right-1)),Math.Max(r.Top,Math.Min(p.Y,r.Bottom-1)));
+        }
+
+        private bool MoveOwnedPoint(Point p,Rectangle expected)
+        {
+            Rectangle? current=readClip();
+            if (writeClip==null || current!= (ownsPoint ? ownedBounds : expected))
+            {
+                if (current.HasValue) ownsPoint=false;
+                return false;
+            }
+            if (expected.IsEmpty || !expected.Contains(p)) return false;
+            if (ownsPoint && ownedBounds.Location==p) return true;
+            Rectangle next=new Rectangle(p,new Size(1,1));
+            if (!writeClip(next)) return false;
+            if (!ownsPoint) savedBounds=expected;
+            ownsPoint=true;
+            ownedBounds=next;
+            Rectangle? actual=readClip();
+            if (actual.HasValue && actual.Value.Location==p && actual.Value.Width<=1 && actual.Value.Height<=1)
+                ownedBounds=actual.Value;
+            return true;
+        }
+        private void ReleaseOwnedPoint()
+        {
+            if (!ownsPoint) return;
+            Rectangle? current=readClip();
+            if (current.HasValue && (current!=ownedBounds || writeClip(savedBounds))) ownsPoint=false;
+        }
+        private static bool SetSystemClip(Rectangle r)
+        {
+            if (r==SystemInformation.VirtualScreen) return FreeClip(IntPtr.Zero);
+            var clip=new Native.Rect {Left=r.Left,Top=r.Top,Right=r.Right,Bottom=r.Bottom};
+            return ClipCursor(ref clip);
+        }
+        private bool DraggingGame { get { return foregroundDesktop.Pressed || foregroundPressQueued; } }
+        private Point GameHotspot(Point p)
+        {
+            return DraggingGame ? Limit(p,new Rectangle(Point.Empty,picture.Size)) : p;
+        }
         private Rectangle picture, game;
         private readonly Func<bool,bool> showCursor;
         private bool magInitialized, cursorHidden;
@@ -98,12 +183,13 @@ namespace WindowPeek
         internal event Action<string> Cancelled;
         internal event Action<string,bool> Failed;
 
-        internal GamePointerSurface(Func<IntPtr> foreground = null, Func<Point,bool> placeCursor = null, Func<Point> readCursor = null, Func<bool,bool> showCursor = null, Func<Rectangle?> readClip = null)
+        internal GamePointerSurface(Func<IntPtr> foreground = null, Func<Point,bool> placeCursor = null, Func<Point> readCursor = null, Func<bool,bool> showCursor = null, Func<Rectangle?> readClip = null, Func<Rectangle,bool> writeClip = null)
         {
             this.foreground = foreground ?? Native.GetForegroundWindow;
             this.placeCursor = placeCursor ?? (p => SetCursorPos(p.X,p.Y));
             this.readCursor = readCursor ?? (() => Cursor.Position);
             this.readClip = readClip ?? ReadSystemClip;
+            this.writeClip = writeClip ?? (readClip==null ? (Func<Rectangle,bool>)SetSystemClip : null);
             this.showCursor = showCursor ?? SetSystemCursorVisible;
             observe = ObserveButtons;
             observeKeys = ObserveKeys;
@@ -156,6 +242,15 @@ namespace WindowPeek
 
         private IntPtr ObserveKeys(int code, IntPtr message, IntPtr data)
         {
+            if (code==0 && foregroundDesktop.Open)
+            {
+                if (foreground()==target && Marshal.ReadInt32(data)==0x1B)
+                {
+                    if (message.ToInt32()==0x101 || message.ToInt32()==0x105) QueueKeyExit(-2);
+                    return new IntPtr(1);
+                }
+                return CallNextHookEx(keyboardHook,code,message,data);
+            }
             if (code==0 && RouteKey(message.ToInt32(),Marshal.ReadInt32(data),
                 Marshal.ReadInt32(data,4),Marshal.ReadInt32(data,8))) return new IntPtr(1);
             return CallNextHookEx(keyboardHook,code,message,data);
@@ -232,6 +327,8 @@ namespace WindowPeek
             int id = unchecked((int)msg.ToInt64());
             if (code >= 0 && Armed && id >= 0x201 && id <= 0x20e)
             {
+                if (foregroundDesktop.Open && Marshal.ReadIntPtr(data,IntPtr.Size==8 ? 24 : 20)==new IntPtr(ForegroundDesktop.InputTag))
+                    return CallNextHookEx(hook,code,msg,data);
                 Point p = (Point)Marshal.PtrToStructure(data, typeof(Point));
                 if (RouteButton(id, p)) return new IntPtr(1);
             }
@@ -247,7 +344,7 @@ namespace WindowPeek
                 return false; // The original press belonged to the desktop toolbar.
             }
             bool down = id == 0x201 || id == 0x204 || id == 0x207 || id == 0x20b;
-            if (!Active || foreground() != prior || (!grabMode && !game.Contains(p) && !picture.Contains(p)))
+            if (!Active || (foregroundDesktop.Open && !foregroundDesktop.ActivationRequested) || foreground() != prior || (!grabMode && !game.Contains(p) && !picture.Contains(p)))
             {
                 if (down && (Active || !picture.Contains(p)) && !outsideClick)
                 {
@@ -256,13 +353,19 @@ namespace WindowPeek
                 }
                 return false;
             }
+            if (foregroundDesktop.Open && grabMode) return false;
+            if (foregroundDesktop.Open && finishingClick) return id==0x201 || id==0x202;
             // No game calls in the mouse hook. Use the UI message loop for ordered delivery.
             if (id == 0x201 || id == 0x202)
             {
                 if (releaseSample.HasValue) return true;
                 Point sample=!grabMode && relativePending ? RelativePoint(false) : logical;
                 if (!Native.PostMessage(Handle,ButtonMessage,new IntPtr(id),new IntPtr(generation))) return false;
-                if (id==0x201) downSample=sample;
+                if (id==0x201)
+                {
+                    downSample=sample;
+                    foregroundPressQueued=foregroundDesktop.Open;
+                }
                 else releaseSample=sample;
             }
             else if (id==0x205) Native.PostMessage(Handle,ButtonMessage,new IntPtr(id),new IntPtr(generation));
@@ -285,6 +388,15 @@ namespace WindowPeek
             if (Active && id == 0x201 && Down != null)
             {
                 if (!Inside(downSample)) { logical=downSample; LeavePicture(readCursor()); return; }
+                if (foregroundPressQueued)
+                {
+                    // Send the recorded press at its own hotspot, without rewinding logical
+                    // motion that arrived between the hook and this UI message.
+                    foregroundPressQueued=false;
+                    Down(downSample);
+                    if (Active && !grabMode && logical!=downSample) projectionDirty=true;
+                    return;
+                }
                 if (!grabMode)
                 {
                     ClearRelative();
@@ -304,12 +416,34 @@ namespace WindowPeek
                     bool needsProjection=projectionDirty || logical!=endpoint;
                     ClearRelative();
                     logical=endpoint;
-                    if (!Inside(endpoint)) { LeavePicture(readCursor()); return; }
+                    if (!Inside(endpoint) && !DraggingGame) { LeavePicture(readCursor()); return; }
                     if (!grabMode && needsProjection && !Project(endpoint)) return;
                     if (Up!=null) Up(endpoint);
                 }
                 finally { if (generation==releasingGeneration) releaseSample=null; }
             }
+        }
+
+        [DllImport("dwmapi")] private static extern int DwmFlush();
+
+        private bool HandoffForegroundCursor()
+        {
+            // Desktop setup can take several presents. Sample the hotspot again while
+            // it still belongs to the desktop and prepare its visible replacement.
+            Point screen=readCursor();
+            logical=new Point(screen.X-picture.X,screen.Y-picture.Y);
+            if (outsideClick || !Inside(logical)) return false;
+            try { arrow.Display(screen,target); }
+            catch (System.ComponentModel.Win32Exception) { throw new InvalidOperationException("无法显示小窗指针。"); }
+            if (DwmFlush()<0) throw new InvalidOperationException("桌面图像尚未准备好。");
+            Point current=readCursor();
+            logical=new Point(current.X-picture.X,current.Y-picture.Y);
+            if (outsideClick || !Inside(logical)) return false;
+            if (current!=screen) arrow.MoveTo(current);
+            if (!showCursor(false))
+                throw new InvalidOperationException("无法切换游戏指针。");
+            cursorHidden=true;
+            return true;
         }
 
         private bool SetSystemCursorVisible(bool visible)
@@ -321,7 +455,7 @@ namespace WindowPeek
         private static Rectangle? ReadSystemClip()
         {
             Native.Rect clip;
-            if (!GetClipCursor(out clip) || clip.Right<=clip.Left || clip.Bottom<=clip.Top) return null;
+            if (!GetClipCursor(out clip) || clip.Right<clip.Left || clip.Bottom<clip.Top) return null;
             return Rectangle.FromLTRB(clip.Left,clip.Top,clip.Right,clip.Bottom);
         }
 
@@ -339,9 +473,13 @@ namespace WindowPeek
             if (tid!=0) cursorHook=Native.SetWinEventHook(0x800C,0x800C,IntPtr.Zero,cursorChanged,pid,tid,0);
         }
 
-        internal void SnapshotClip() { previousClip = readClip(); }
+        internal void SnapshotClip()
+        {
+            if (desktopGuard) EndCursorReturn("resumed");
+            previousClip=readClip();
+        }
 
-        internal bool Start(Rectangle frame, IntPtr source, Point point, int dpi, Func<bool> beginTarget)
+        internal bool Start(Rectangle frame, IntPtr source, Point point, int dpi, Func<bool> beginTarget, IntPtr preview = default(IntPtr), IntPtr toolbar = default(IntPtr))
         {
             StartError = "未能对齐系统鼠标与游戏坐标，已取消操作。";
             Native.Rect rect;
@@ -375,26 +513,38 @@ namespace WindowPeek
             grabMode = Confined();
             settled = painted = false;
             centerReturns = 0;
-            if (!showCursor(false))
+            if (preview!=IntPtr.Zero)
             {
-                StartError = "Windows 未能隐藏投影位置的系统指针，鼠标操作已取消。";
-                Suspend(true);
-                return false;
+                if (!magInitialized) magInitialized=MagInitialize();
+                if (!magInitialized) { StartError="无法初始化实时桌面。"; Suspend(false); return false; }
+                try
+                {
+                    if (!foregroundDesktop.Begin(source,preview,toolbar,arrow.Handle,frame,game,HandoffForegroundCursor))
+                    {
+                        StartError=null; // Still armed, and the desktop owns the pointer.
+                        Suspend(false,true);
+                        InputTrace.Write("foreground entry paused before activation");
+                        return false;
+                    }
+                }
+                catch (InvalidOperationException ex) { StartError=ex.Message; Suspend(cursorHidden); return false; }
+                prior=source;
+                InputTrace.Write("前台输入已建立");
+                keyboardHook=SetWindowsHookExW(13,observeKeys,GetModuleHandle(null),0);
+                if (keyboardHook==IntPtr.Zero) { StartError="无法启用游戏退出键。"; Suspend(true); return false; }
             }
-            cursorHidden = true;
-            try { if (!grabMode) arrow.Display(LogicalScreen(),source); }
-            catch (System.ComponentModel.Win32Exception)
+            else
             {
-                StartError = "无法显示小窗指针，鼠标操作已取消。";
-                Suspend(true);
-                return false;
+                if (!showCursor(false)) { StartError="Windows 未能隐藏投影位置的系统指针，鼠标操作已取消。"; Suspend(true); return false; }
+                cursorHidden=true;
+                if (!beginTarget() || !Active || foreground()!=prior || !StartKeyboard(source,source)) return false;
             }
-            if (!beginTarget() || !Active || foreground()!=prior) return false;
-            if (!StartKeyboard(source,source)) { StartError="无法开启小窗键盘转发，操作已结束。"; return false; }
             grabMode = Confined();
             if (grabMode) arrow.Conceal();
+            else if (preview==IntPtr.Zero) try { arrow.Display(LogicalScreen(),source); }
+            catch (System.ComponentModel.Win32Exception) { StartError="无法显示小窗指针。"; Suspend(true); return false; }
             Point mapped;
-            MappedPointer.Map(new Rectangle(Point.Empty,frame.Size),game.Size,point,out mapped);
+            MappedPointer.Map(new Rectangle(Point.Empty,frame.Size),game.Size,logical,out mapped);
             mapped.Offset(game.Location);
             if (!grabMode && !placeCursor(mapped)) { Suspend(true); return false; }
             Point readback=readCursor();
@@ -421,6 +571,12 @@ namespace WindowPeek
         private bool Confined()
         {
             Rectangle? clip = readClip();
+            if (ownsPoint && clip==ownedBounds) return false;
+            if (foregroundDesktop.Open && clip.HasValue)
+            {
+                Rectangle r=clip.Value;
+                if (r.Width<=8 && r.Height<=8 && NearGameCenter(new Point(r.Left+r.Width/2,r.Top+r.Height/2))) return true;
+            }
             return clip.HasValue && clip.Value.IntersectsWith(game) &&
                 (clip.Value.Width <= 4 || clip.Value.Height <= 4);
         }
@@ -494,9 +650,17 @@ namespace WindowPeek
         private bool Project(Point point, Point? observed = null)
         {
             Point mapped;
-            if (!MappedPointer.Map(new Rectangle(Point.Empty,picture.Size),game.Size,point,out mapped)) return false;
+            if (!MappedPointer.Map(new Rectangle(Point.Empty,picture.Size),game.Size,GameHotspot(point),out mapped)) return false;
             mapped.Offset(game.Location);
-            if ((observed ?? readCursor())!=mapped && !placeCursor(mapped))
+            bool constrained=false;
+            if (foregroundDesktop.Pressed)
+            {
+                dragWrites++;
+                Point native=observed ?? readCursor();
+                if (native!=sampledNative) dragReadbackChanges++;
+                if (ownsPoint) constrained=MoveOwnedPoint(mapped,savedBounds);
+            }
+            if (!constrained && (observed ?? readCursor())!=mapped && !placeCursor(mapped))
             {
                 if (Failed!=null) Failed("Windows 未能更新游戏指针，操作已结束。",false);
                 return false;
@@ -510,13 +674,14 @@ namespace WindowPeek
         internal void HandleSample(int flags,int buttons,int dx,int dy)
         {
             bool absolute=(flags & 1)!=0;
-            if (!Active || releaseSample.HasValue || (!absolute && dx==0 && dy==0)) return;
+            if (Active && foregroundDesktop.Open && foreground()!=prior) { Cancel("已切换窗口"); return; }
+            if (!Active || finishingClick || releaseSample.HasValue || (!absolute && dx==0 && dy==0)) return;
             long now=Stopwatch.GetTimestamp();
             if (oldestReport==0) oldestReport=now;
             Point native=readCursor();
             if (absolute) absoluteReports++; else relativeReports++;
             bool wasGrab=grabMode;
-            ObserveCamera(native,dx,dy,!absolute);
+            if (!ownsPoint || readClip()!=ownedBounds) ObserveCamera(native,dx,dy,!absolute);
             if (!grabMode && !wasGrab)
             {
                 if (absolute)
@@ -528,7 +693,15 @@ namespace WindowPeek
                         return; // Some absolute devices echo the programmatic warp itself.
                     logical=new Point(desktop.X-picture.Left,desktop.Y-picture.Top);
                     // The desktop position is the device input. The system pointer may already be over the game.
-                    if (!Inside(logical)) { LeavePicture(native); return; }
+                    if (!Inside(logical) && !DraggingGame) { LeavePicture(native); return; }
+                }
+                else if (foregroundDesktop.Open)
+                {
+                    // The real hotspot is continuously warped into the game. Its
+                    // readback is not a desktop delta. Integrate each device packet once.
+                    logical.Offset(dx,dy);
+                    projectionDirty=true;
+                    if (!Inside(logical) && !DraggingGame) { LeavePicture(native); return; }
                 }
                 else
                 {
@@ -543,7 +716,17 @@ namespace WindowPeek
                     if (!Inside(next)) { logical=next; ClearRelative(); LeavePicture(native); return; }
                 }
             }
-            if (now-lastDraw>=Stopwatch.Frequency/144) FlushFrame(native);
+            if (foregroundDesktop.Open && !grabMode)
+            {
+                // A burst of device reports shares one pending UI frame. Button dispatch
+                // retains its own snapshots independently of this visual update.
+                if (!cursorFramePending)
+                {
+                    cursorFramePending=Native.PostMessage(Handle,CursorFrameMessage,IntPtr.Zero,new IntPtr(generation));
+                    if (!cursorFramePending) FlushFrame(native);
+                }
+            }
+            else if (now-lastDraw>=Stopwatch.Frequency/144) FlushFrame(native);
         }
 
         private bool Inside(Point p) { return p.X>=0 && p.Y>=0 && p.X<picture.Width && p.Y<picture.Height; }
@@ -609,12 +792,22 @@ namespace WindowPeek
             return Math.Max(0,Math.Min(destination-1,(int)Math.Round(coordinate*(double)destination/source)));
         }
 
-        internal void Flush() { FlushFrame(null); }
+        internal void Flush()
+        {
+            FlushFrame(null);
+            if (Active && foregroundDesktop.ActivationRequested && !foregroundDesktop.RefreshDuringInput()) Cancel("桌面显示层已失效");
+        }
 
         private void FlushFrame(Point? observed)
         {
-            if (!Active || releaseSample.HasValue) return;
+            if (!Active) return;
             if (foreground()!=prior) { Cancel("已切换窗口"); return; }
+            if (finishingClick)
+            {
+                if (unchecked(Environment.TickCount-foregroundReleaseTime)>=110) Cancel("前台点击结束");
+                return;
+            }
+            if (releaseSample.HasValue) return;
             if (!grabMode && Confined()) LockToCenter("clip");
             // A paint tick is an output boundary. Never integrate GetCursorPos into the PiP without a report.
             if (!grabMode && relativePending)
@@ -635,7 +828,7 @@ namespace WindowPeek
             if (!grabMode)
             {
                 if (!painted || rendered!=logical || renderedGrab) arrow.MoveTo(LogicalScreen());
-                if (projectionDirty && !Project(logical,observed)) return;
+                if (projectionDirty && !foregroundPressQueued && !Project(logical,observed)) return;
             }
             if (!painted || rendered!=logical || renderedGrab!=grabMode)
             {
@@ -656,6 +849,7 @@ namespace WindowPeek
             int flags=Marshal.ReadInt16(mouse);
             int buttons=Marshal.ReadInt16(mouse,4);
             int x=Marshal.ReadInt32(mouse,12), y=Marshal.ReadInt32(mouse,16);
+            if (Marshal.ReadInt32(mouse,20)==ForegroundDesktop.InputTag) return;
             if (Active) HandleSample(flags,buttons,x,y);
             else ObserveReturnMotion(flags,buttons,x,y,GetMessageTime());
         }
@@ -663,6 +857,15 @@ namespace WindowPeek
         protected override void WndProc(ref Message m)
         {
             if (m.Msg == 0x21) { m.Result = new IntPtr(3); return; }
+            if (m.Msg == CursorFrameMessage)
+            {
+                if (cursorFramePending && m.LParam.ToInt32()==generation)
+                {
+                    cursorFramePending=false;
+                    FlushFrame(null);
+                }
+                return;
+            }
             if (m.Msg == ButtonMessage)
             {
                 int button = m.WParam.ToInt32();
@@ -686,6 +889,8 @@ namespace WindowPeek
         private void EndCursorReturn(string reason)
         {
             if (!returningCursor) return;
+            foregroundDesktop.FinishTaskbarReturn(reason=="settled");
+            ReleaseOwnedPoint();desktopGuard=false;
             returningCursor=false;
             frameTick.Stop();
             UnregisterMouse();
@@ -698,6 +903,24 @@ namespace WindowPeek
         {
             if (!returningCursor) return;
             if ((buttons & 0x155)!=0) { EndCursorReturn("desktop button"); return; }
+            if (desktopGuard && foreground()==prior && unchecked(Environment.TickCount-returnStarted)<HandoffMilliseconds)
+            {
+                if (messageTime.HasValue && unchecked(messageTime.Value-returnStarted)<0) return;
+                Point next=(flags&1)!=0 ? AbsolutePosition((flags&2)!=0 ? virtualDesktop : primaryDesktop,dx,dy) :
+                    new Point(desktopAnchor.X+dx,desktopAnchor.Y+dy);
+                next=Limit(next,savedBounds);
+                if (MoveOwnedPoint(next,savedBounds))
+                {
+                    desktopAnchor=next;
+                    if (Paused && requireEntryMotion && picture.Contains(next) && (dx!=0 || dy!=0))
+                    {
+                        entryMotionSeen=true;
+                        if (DesktopEntered!=null) DesktopEntered();
+                    }
+                    return;
+                }
+                ReleaseOwnedPoint();desktopGuard=false;
+            }
             if ((flags&1)!=0)
                 returnAbsolute=AbsolutePosition((flags&2)!=0 ? virtualDesktop : primaryDesktop,dx,dy);
             else { returnDx+=dx; returnDy+=dy; }
@@ -732,6 +955,11 @@ namespace WindowPeek
             {
                 EndCursorReturn(outsideClick ? "desktop click" : foreground()!=prior ? "foreground changed" : "settled");
                 return;
+            }
+            if (desktopGuard)
+            {
+                if (unchecked(Environment.TickCount-returnStarted)<HandoffMilliseconds && readClip()==ownedBounds) return;
+                ReleaseOwnedPoint();desktopGuard=false;
             }
             Point p=readCursor();
             if (p==desktopAnchor) return;
@@ -801,34 +1029,37 @@ namespace WindowPeek
             returnAbsolute=null;
         }
 
-        internal void Suspend(bool restorePointer)
+        internal void Suspend(bool restorePointer,bool keepDesktopForResume=false)
         {
             StopKeyboard();
-            bool wasActive = Active;
+            cursorFramePending=finishingClick=foregroundPressQueued=false;
+            bool wasActive=Active;
+            Active=false;
+            frameTick.Stop();
+            bool foregroundSession=foregroundDesktop.Open;
+            Point desktop=Limit(LogicalScreen(),virtualDesktop);
+            bool arrowPresented=false;
+            if (foregroundSession)
+            {
+                if (restorePointer && cursorHidden && !grabMode) arrow.MoveTo(desktop);
+                ReleaseOwnedPoint();
+                prior=foregroundDesktop.Previous;
+                arrowPresented=foregroundDesktop.End(keepDesktopForResume) && cursorHidden && !grabMode;
+                InputTrace.Write("前台输入已结束 · 原前台恢复="+(foreground()==prior));
+            }
             releaseSample=null;
             ClearRelative();
-            Active = false;
             Paused = Armed;
             generation++;
             frameTick.Stop();
             if (wasActive && foreground()==prior && foreground()!=target)
             {
                 Rectangle? now = readClip();
-                if (previousClip.HasValue && now.HasValue && now!=previousClip)
-                {
-                    Rectangle original = previousClip.Value;
-                    if (original==SystemInformation.VirtualScreen) FreeClip(IntPtr.Zero);
-                    else
-                    {
-                        var clip = new Native.Rect { Left=original.Left, Top=original.Top, Right=original.Right, Bottom=original.Bottom };
-                        ClipCursor(ref clip);
-                    }
-                }
+                if (writeClip!=null && previousClip.HasValue && now.HasValue && now!=previousClip &&
+                    (!foregroundSession || grabMode))
+                    writeClip(previousClip.Value);
                 if (restorePointer)
                 {
-                    Point desktop=LogicalScreen();
-                    desktop.X=Math.Max(virtualDesktop.Left,Math.Min(virtualDesktop.Right-1,desktop.X));
-                    desktop.Y=Math.Max(virtualDesktop.Top,Math.Min(virtualDesktop.Bottom-1,desktop.Y));
                     returnNative=readCursor();
                     returnProjection=sampledNative;
                     returnPrevious=previousProjection;
@@ -842,8 +1073,14 @@ namespace WindowPeek
                     requireEntryMotion=!Inside(logical);
                     entryMotionSeen=false;
                     returningCursor=true;
-                    bool placed=placeCursor(desktop);
-                    if (InputTrace.Enabled) InputTrace.Write("cursor return begin placed="+placed+" native="+returnNative+" mapped="+returnMapped+" desktop="+desktop);
+                    if (foregroundSession && !grabMode && !arrowPresented)
+                    {
+                        arrow.MoveTo(desktop);
+                        DwmFlush(); // Commit the visible arrow before positioning and revealing the hardware cursor.
+                    }
+                    desktopGuard=foregroundSession && previousClip.HasValue && MoveOwnedPoint(desktop,previousClip.Value);
+                    bool placed=desktopGuard || placeCursor(desktop);
+                    if (InputTrace.Enabled) InputTrace.Write("cursor return begin placed="+placed+" guarded="+desktopGuard+" native="+returnNative+" mapped="+returnMapped+" desktop="+desktop);
                     frameTick.Start();
                 }
             }
@@ -859,6 +1096,7 @@ namespace WindowPeek
         {
             if (Active) Suspend(true);
             else EndCursorReturn("stopped");
+            foregroundDesktop.Dispose();
             if (!returningCursor) { frameTick.Stop(); UnregisterMouse(); }
             if (cursorHidden && showCursor(true)) cursorHidden=false;
             releaseSample = null;
@@ -875,6 +1113,7 @@ namespace WindowPeek
             {
                 Stop();
                 EndCursorReturn("disposed");
+                ReleaseOwnedPoint();
                 TrackCursor(IntPtr.Zero);
                 if (magInitialized) { MagUninitialize(); magInitialized = false; }
                 frameTick.Dispose(); arrow.Dispose(); Marshal.FreeHGlobal(packet);
