@@ -1,0 +1,10 @@
+dist/
+*.exe
+*.msi
+*.wixpdb
+*.pdb
+*.log
+*.log.previous
+assets/*.prompt.txt
+assets/WindowPeek.png
+.vs/

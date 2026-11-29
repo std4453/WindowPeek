@@ -1,0 +1,62 @@
+name: Windows build
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: windows-2022
+    env:
+      DOTNET_ROLL_FORWARD: Major
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Build portable executable
+        shell: cmd
+        run: build.cmd
+      - name: Build current-user installer
+        run: |
+          dotnet tool restore
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          dotnet tool run wix -- build packaging/WindowPeek.wxs -arch x86 -pdbtype none -out dist/WindowPeek.msi
+      - name: Verify installation and removal
+        run: |
+          $msi = (Resolve-Path dist/WindowPeek.msi).Path
+          $exe = Join-Path $env:LOCALAPPDATA 'Programs/WindowPeek/WindowPeek.exe'
+          $link = Join-Path ([Environment]::GetFolderPath('Programs')) 'WindowPeek.lnk'
+          function Invoke-Installer($operation) {
+            $arguments = '{0} "{1}" /qn /norestart' -f $operation,$msi
+            $p = Start-Process msiexec.exe -ArgumentList $arguments -Wait -PassThru
+            if ($p.ExitCode -ne 0) { throw "msiexec $operation failed ($($p.ExitCode))" }
+          }
+          Invoke-Installer /i
+          try {
+            if ((Get-FileHash $exe).Hash -ne (Get-FileHash dist/WindowPeek.exe).Hash) { throw 'Installed file differs' }
+            if (!(Test-Path $link)) { throw 'Missing Start menu shortcut' }
+            if ((New-Object -ComObject WScript.Shell).CreateShortcut($link).TargetPath -ne $exe) { throw 'Incorrect shortcut target' }
+            $env:TEMP = (New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'WindowPeek-smoke')).FullName
+            $env:TMP = $env:TEMP
+            foreach ($verboseMode in @($false,$true)) {
+              $argsForApp = @{ FilePath=$exe; PassThru=$true }
+              if ($verboseMode) { $argsForApp.ArgumentList='--verbose' }
+              $app = Start-Process @argsForApp
+              $deadline = [DateTime]::UtcNow.AddSeconds(15)
+              do { Start-Sleep -Milliseconds 100; $app.Refresh() }
+              until ($app.HasExited -or $app.MainWindowHandle -ne 0 -or [DateTime]::UtcNow -gt $deadline)
+              if ($app.HasExited -or !$app.CloseMainWindow() -or !$app.WaitForExit(10000)) { throw 'Picker smoke test failed' }
+              if ($app.ExitCode -ne 0) { throw 'Unexpected app exit' }
+              if ((Test-Path (Join-Path $env:TEMP 'WindowPeek/input.log')) -ne $verboseMode) { throw 'Incorrect diagnostic logging state' }
+            }
+          } finally { Invoke-Installer /x }
+          if ((Test-Path $exe) -or (Test-Path $link)) { throw 'Uninstall left application files behind' }
+      - name: Generate checksums
+        run: |
+          Get-FileHash dist/WindowPeek.exe,dist/WindowPeek.msi | ForEach-Object {
+            "$($_.Hash.ToLowerInvariant())  $([IO.Path]::GetFileName($_.Path))"
+          } | Set-Content -Encoding ascii dist/SHA256SUMS.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: WindowPeek-windows
+          path: |
+            dist/WindowPeek.exe
+            dist/WindowPeek.msi
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
