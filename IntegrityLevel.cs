@@ -12,6 +12,22 @@ namespace WindowPeek
         [DllImport("advapi32")] private static extern IntPtr GetSidSubAuthorityCount(IntPtr sid);
         [DllImport("advapi32")] private static extern IntPtr GetSidSubAuthority(IntPtr sid, uint index);
 
+        [DllImport("kernel32",CharSet=CharSet.Unicode)]
+        private static extern bool QueryFullProcessImageName(IntPtr process,uint flags,System.Text.StringBuilder path,ref uint length);
+
+        internal static string ReadName(uint pid)
+        {
+            IntPtr process=OpenProcess(0x1000,false,pid);
+            if (process==IntPtr.Zero) return null;
+            try
+            {
+                var path=new System.Text.StringBuilder(32768);
+                uint length=(uint)path.Capacity;
+                return QueryFullProcessImageName(process,0,path,ref length) ? System.IO.Path.GetFileNameWithoutExtension(path.ToString()) : null;
+            }
+            finally { CloseHandle(process); }
+        }
+
         internal static int Read(uint pid)
         {
             IntPtr process = OpenProcess(0x1000, false, pid);

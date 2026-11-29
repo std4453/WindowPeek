@@ -17,7 +17,7 @@ namespace WindowPeek
             if (Array.Exists(args,arg=>String.Equals(arg,"--verbose",StringComparison.OrdinalIgnoreCase))) InputTrace.Open(LogPath);
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
-            try { using (var app = new WatchContext()) Application.Run(app); }
+            try { using (var app = new WatchContext(args)) Application.Run(app); }
             finally { InputTrace.Flush(); }
         }
     }
@@ -36,10 +36,16 @@ namespace WindowPeek
         private bool logSettled;
         private int foregroundTick;
 
-        internal WatchContext()
+        private readonly bool elevated;
+        private bool showingProblem;
+
+        internal WatchContext(string[] args)
         {
-            MainForm = picker;
+            // The picker may stay hidden for the entire resumed session.
+            // Application.Run would make an ApplicationContext.MainForm visible on startup.
+            picker.FormClosed+=delegate { ExitThread(); };
             picker.Selected += StartWatching;
+            picker.AboutRequested += ShowAbout;
             preview.StopRequested += delegate { StopWatching(); OpenPicker(); };
             preview.ReturnRequested += delegate
             {
@@ -69,9 +75,11 @@ namespace WindowPeek
                 openLog.Enabled=verbose.Checked;
             };
             using (var self=Process.GetCurrentProcess())
-                if (IntegrityLevel.Read((uint)self.Id)<0x3000)
-                    menu.Items.Add("以管理员身份重新启动…",null,delegate { RestartElevated(); });
-            preview.InputProblem+=Notify;
+                elevated=IntegrityLevel.Read((uint)self.Id)>=0x3000;
+            if (!elevated)
+                menu.Items.Add("以管理员身份重新启动…",null,delegate { RestartElevated(); });
+            preview.InputProblem+=ShowInputProblem;
+            menu.Items.Add("关于 WindowPeek…",null,delegate { ShowAbout(); });
             menu.Items.Add("退出 WindowPeek", null, delegate { ExitThread(); });
             picker.Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
             tray.Icon = picker.Icon;
@@ -86,7 +94,35 @@ namespace WindowPeek
                 IntPtr.Zero, foregroundChanged, 0, 0, 0);
             // Also detects minimization, destruction and size changes without a focus event.
             health.Tick += delegate { Sync(); };
-            picker.Show();
+            Target resume=WindowSession.ForStartup(args,elevated,InputTrace.Enabled);
+            if (resume!=null && resume.Exists()) StartWatching(resume);
+            if (target==null) picker.Show();
+        }
+
+        private void ShowAbout()
+        {
+            using (var dialog=AppDialog.About()) dialog.ShowDialog(picker.Visible ? picker : (Form)null);
+        }
+
+        private void ShowInputProblem(string reason,bool permissionDenied)
+        {
+            if (showingProblem || target==null) return;
+            var reportedTarget=target;
+            showingProblem=true;
+            preview.BeginInvoke((Action)delegate
+            {
+                try
+                {
+                    if (target!=reportedTarget || picker.Visible) return;
+                    bool offer=permissionDenied && !elevated;
+                    using (var dialog=AppDialog.Input(reason,offer))
+                    {
+                        dialog.TopMost=true;
+                        if (dialog.ShowDialog()==DialogResult.Yes && offer && target==reportedTarget) RestartElevated();
+                    }
+                }
+                finally { showingProblem=false; }
+            });
         }
 
         private void Notify(string message)
@@ -98,7 +134,9 @@ namespace WindowPeek
         {
             try
             {
-                Process.Start(new ProcessStartInfo(Application.ExecutablePath,InputTrace.Enabled ? "--verbose" : "")
+                string id=picker.Visible ? null : WindowSession.Identify(target);
+                string launchArgs=(InputTrace.Enabled ? "--verbose " : "")+(id==null ? "--picker" : "--resume "+id);
+                Process.Start(new ProcessStartInfo(Application.ExecutablePath,launchArgs)
                     { UseShellExecute=true, Verb="runas" });
                 ExitThread();
             }
@@ -121,6 +159,7 @@ namespace WindowPeek
         {
             if (!item.Exists())
             {
+                picker.Show();
                 picker.Reload();
                 MessageBox.Show(picker, "这个窗口已经关闭，请重新选择。", "WindowPeek");
                 return;
@@ -129,17 +168,19 @@ namespace WindowPeek
             try { preview.Attach(item.Handle, item.ProcessName); }
             catch (COMException ex)
             {
+                picker.Show();
                 MessageBox.Show(picker, FailureMessage(ex), "WindowPeek");
                 return;
             }
             target = item;
+            WindowSession.Save(WindowSession.Identify(item));
             lastForeground = IntPtr.Zero;
             InputTrace.Write("watch "+item.ProcessName);
             tray.Text = "WindowPeek · " + item.ProcessName.Substring(0, Math.Min(item.ProcessName.Length, 44));
             picker.Hide();
             health.Start();
             Sync();
-            if (preview.TargetHigher) Notify(Preview.ElevationHint);
+            if (preview.TargetHigher) Notify(elevated ? "目标窗口的权限仍高于 WindowPeek，可以继续预览。" : Preview.ElevationHint);
         }
 
         private void Sync()
@@ -185,8 +226,9 @@ namespace WindowPeek
             return "无法显示这个窗口的 DWM 预览（0x" + ex.ErrorCode.ToString("X8") + "）。请从托盘重新选择窗口。";
         }
 
-        private void StopWatching()
+        private void StopWatching(bool forget=true)
         {
+            if (forget && target!=null) WindowSession.Save(null);
             target = null;
             health.Stop();
             preview.Detach();
@@ -198,7 +240,7 @@ namespace WindowPeek
             if (disposing)
             {
                 if (hook != IntPtr.Zero) Native.UnhookWinEvent(hook);
-                StopWatching();
+                StopWatching(false);
                 health.Dispose();
                 preview.Dispose();
                 tray.Visible = false;

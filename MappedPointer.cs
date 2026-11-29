@@ -162,7 +162,7 @@ namespace WindowPeek
             IntPtr result;
             return SendMessageTimeout(hwnd, msg, state, point, 0x23, 120, out result) != IntPtr.Zero;
         }
-        internal event Action<string> Rejected;
+        internal event Action<string,bool> Rejected;
 
         internal MappedPointer(IntPtr hwnd, bool notifyActivation = false, Func<IntPtr> foreground = null)
         {
@@ -181,7 +181,7 @@ namespace WindowPeek
         internal bool Begin()
         {
             if (notified || !notifyActivation || foreground() == source) return true;
-            if (!Valid(source)) { if (Rejected != null) Rejected("原神窗口已经关闭。"); return false; }
+            if (!Valid(source)) { if (Rejected != null) Rejected("原神窗口已经关闭。",false); return false; }
             GuiInfo state;
             observedForeground = 0;
             bool haveState=ReadState(out state);
@@ -224,7 +224,7 @@ namespace WindowPeek
                 previousFront=front;
                 Record("小窗结束后",state);
             }
-            if (!acknowledged && Rejected!=null) Rejected("游戏未及时确认单次操作结束。");
+            if (!acknowledged && Rejected!=null) Rejected("游戏未及时确认单次操作结束。",false);
         }
 
         private bool StillBackground(IntPtr previousFront)
@@ -262,8 +262,8 @@ namespace WindowPeek
             int code = Marshal.GetLastWin32Error();
             Leave();
             End();
-            if (Rejected != null) Rejected(stage + "：" + (code == 5 ? "Windows 拒绝发送输入（错误 5）。若目标以管理员身份运行，请在托盘选择「以管理员身份重新启动」。" :
-                "鼠标消息发送失败，Windows 错误 " + code + "。"));
+            if (Rejected != null) Rejected(stage + "：" + (code == 5 ? "Windows 拒绝发送输入（错误 5）。目标可能正以更高权限运行。" :
+                "鼠标消息发送失败，Windows 错误 " + code + "。"),code==5);
         }
 
         internal bool Move(Rectangle content, Point cursor)

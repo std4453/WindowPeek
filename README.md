@@ -1,3 +1,5 @@
+<img src="assets/logo.png" width="72" height="72" alt="WindowPeek 应用图标">
+
 # WindowPeek
 
 把后台窗口放进一个可拖动、置顶的画中画。选好游戏或应用后，切走就能继续看画面，切回原窗口时小窗自动收起。拖动边缘可以等比例调整大小，WindowPeek 会按应用记住尺寸。
@@ -29,13 +31,19 @@ Get-FileHash .\WindowPeek.msi -Algorithm SHA256
 
 ## 什么时候需要管理员权限
 
-只看画面通常可以直接用普通权限。要操作以管理员权限运行的游戏或应用，Windows 的完整性级别检查可能拒绝输入，典型现象是「错误 5」。WindowPeek 检测到权限差异时会提示；如果需要交互，在托盘选择「以管理员身份重新启动…」，确认 UAC 后重新选择目标。取消 UAC 可以继续用原实例预览。普通权限的目标通常无需这一步。[Windows 消息权限说明](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-postmessagew)
+只看画面通常可以直接用普通权限。要操作以管理员权限运行的游戏或应用，Windows 的完整性级别检查可能拒绝输入，典型现象是「错误 5」。点击小窗的鼠标操作按钮时，权限弹窗提供「以管理员身份重新启动…」和「继续预览」。托盘也提供提权入口。确认 UAC 后自动恢复同一个窗口，同时保留详细日志开关。取消 UAC 可继续预览。普通权限的目标通常无需这一步。[Windows 消息权限说明](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-postmessagew)
+
+以管理员身份或通过 `--verbose` 启动时，WindowPeek 会尝试恢复最近选择的、仍在运行的同一窗口。窗口已关闭、进程已重启或无法确认身份时显示选择器。可使用 `--picker` 明确打开选择器。在运行中的实例开启托盘「详细诊断日志」会立即生效。托盘和选择器中的「关于」提供版本、项目主页和提交 Issue 的入口。
+
+## 原神兼容模式
+
+选择 YuanShen 或 GenshinImpact 进程时自动启用。预览仍由 DWM 提供。进入单次操作后，WindowPeek 向游戏发送激活通知，按游戏客户区尺寸映射指针，在小窗内绘制对应的光标，并转发鼠标按下、松开及键盘消息。菜单使用可移动指针；检测到游戏锁定或反复将指针移回中心时，切换到 3D 视角处理，Esc 可以退出。结束后释放输入、恢复桌面指针，在实际切回游戏时按需补发焦点通知。
 
 ## 诊断与本地数据
 
 详细日志默认关闭。需要排查时，在托盘勾选「详细诊断日志」，复现问题后点「查看诊断日志」，也可以用 `WindowPeek.exe --verbose` 启动。开关只影响当前进程。日志位于 `%TEMP%\WindowPeek\input.log`，约 1 MiB 后轮换到 `input.log.previous`。
 
-日志可能包含时间、进程名或编号、窗口状态、鼠标坐标和移动量。日志保存在本机，提交 issue 时请只摘取需要的片段。每个应用的小窗尺寸保存在 `HKEY_CURRENT_USER\Software\WindowPeek\PreviewWidths`，卸载后保留；如需清除可自行删除该项和日志目录。
+日志可能包含时间、进程名或编号、窗口状态、鼠标坐标和移动量。日志保存在本机，提交 issue 时请只摘取需要的片段。为恢复目标窗口，程序在当前用户注册表的 `Software\WindowPeek\LastWindow` 保存窗口句柄、进程编号和进程创建时间。停止追踪会清除这条记录。每个应用的小窗尺寸保存在 `HKEY_CURRENT_USER\Software\WindowPeek\PreviewWidths`，卸载后保留；如需清除可自行删除该项和日志目录。
 
 ## 从源码构建
 
@@ -44,7 +52,7 @@ Get-FileHash .\WindowPeek.msi -Algorithm SHA256
 ```powershell
 git clone https://github.com/std4453/WindowPeek.git
 cd WindowPeek
-git checkout v0.18.0
+git checkout v0.19.0
 .\build.cmd
 .\dist\WindowPeek.exe
 ```

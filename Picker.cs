@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
@@ -33,7 +33,7 @@ namespace WindowPeek
                 }
                 catch (ArgumentException) { return true; } // Closed during enumeration.
                 catch (InvalidOperationException) { return true; }
-                catch (System.ComponentModel.Win32Exception) { processName = "PID " + pid; }
+                catch (System.ComponentModel.Win32Exception) { processName = IntegrityLevel.ReadName(pid) ?? "PID " + pid; }
                 result.Add(new Target { Handle = hwnd, ProcessId = pid, Title = title.ToString(), ProcessName = processName });
                 return true;
             }, IntPtr.Zero);
@@ -54,6 +54,7 @@ namespace WindowPeek
         private readonly Button refresh = new Button();
         private readonly Button start = new Button();
         internal event Action<Target> Selected;
+        internal event Action AboutRequested;
 
         internal Picker()
         {
@@ -102,6 +103,9 @@ namespace WindowPeek
             start.AutoSize = refresh.AutoSize = false;
             start.Anchor = refresh.Anchor = AnchorStyles.Right;
             refresh.Click += delegate { Reload(); };
+            var about=new Button { Text="关于",AutoSize=true,Anchor=AnchorStyles.Left };
+            about.Click+=delegate { if (AboutRequested!=null) AboutRequested(); };
+            actions.Controls.Add(about,0,0);
             actions.Controls.Add(refresh, 1, 0);
             actions.Controls.Add(start, 2, 0);
             layout.Controls.Add(actions, 0, 2);

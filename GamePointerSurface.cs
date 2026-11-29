@@ -96,6 +96,7 @@ namespace WindowPeek
         internal bool AwaitOpeningRelease { get; set; }
         private Point openingRelease;
         internal event Action<string> Cancelled;
+        internal event Action<string,bool> Failed;
 
         internal GamePointerSurface(Func<IntPtr> foreground = null, Func<Point,bool> placeCursor = null, Func<Point> readCursor = null, Func<bool,bool> showCursor = null, Func<Rectangle?> readClip = null)
         {
@@ -185,11 +186,15 @@ namespace WindowPeek
             int detail=1 | ((scan&255)<<16) | ((flags&1)<<24) | (alt ? 1<<29 : 0);
             int state=detail | (heldKeys[vk] ? 1<<30 : 0) | (up ? int.MinValue : 0);
             uint pid;
-            if (Native.GetWindowThreadProcessId(keyboardTarget,out pid)==0 || pid!=keyboardPid ||
-                !Native.PostMessage(keyboardTarget,(uint)((system ? 0x104 : 0x100)+(up ? 1 : 0)),
-                new IntPtr(MessageKey(vk)),new IntPtr(state)))
+            if (Native.GetWindowThreadProcessId(keyboardTarget,out pid)==0 || pid!=keyboardPid)
             {
                 QueueKeyExit(-3);
+                return true;
+            }
+            if (!Native.PostMessage(keyboardTarget,(uint)((system ? 0x104 : 0x100)+(up ? 1 : 0)),
+                new IntPtr(MessageKey(vk)),new IntPtr(state)))
+            {
+                QueueKeyExit(Marshal.GetLastWin32Error()==5 ? -4 : -3);
                 return true;
             }
             heldKeys[vk]=!up;
@@ -266,7 +271,8 @@ namespace WindowPeek
 
         internal void DispatchButton(int id)
         {
-            if (id==-2 || id==-3) { Cancel(id==-2 ? "Esc 已退出游戏操作" : "游戏窗口未接收键盘消息，操作已结束"); return; }
+            if (id==-2) { Cancel("Esc 已退出游戏操作"); return; }
+            if (id==-3 || id==-4) { if (Failed!=null) Failed(id==-4 ? "Windows 拒绝键盘输入（错误 5）。" : "目标窗口未接收键盘消息。",id==-4); return; }
             if (id == -1 && AwaitOpeningRelease)
             {
                 if (OpeningReleased!=null) OpeningReleased(openingRelease);
@@ -492,7 +498,7 @@ namespace WindowPeek
             mapped.Offset(game.Location);
             if ((observed ?? readCursor())!=mapped && !placeCursor(mapped))
             {
-                Cancel("Windows 未能更新游戏指针，操作已结束");
+                if (Failed!=null) Failed("Windows 未能更新游戏指针，操作已结束。",false);
                 return false;
             }
             if (sampledNative!=mapped) previousProjection=sampledNative;

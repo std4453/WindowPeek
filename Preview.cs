@@ -25,13 +25,13 @@ namespace WindowPeek
         private Edge dragEdge;
         private PipAction pressedAction, hot;
         internal event Action StopRequested, ReturnRequested;
-        internal event Action<string> InputProblem;
+        internal event Action<string,bool> InputProblem;
         internal bool TargetHigher { get { return targetHigher; } }
-        internal const string ElevationHint = "目标窗口权限较高，可以继续预览。要在小窗中操作，请从托盘选择「以管理员身份重新启动」，然后重新选择目标窗口。";
-        private void ReportProblem(string reason)
+        internal const string ElevationHint = "目标窗口权限较高，可以继续预览。要在小窗中操作，请从托盘选择「以管理员身份重新启动」。";
+        private void ReportProblem(string reason,bool permissionDenied=false)
         {
             InputTrace.Write(reason);
-            if (InputProblem!=null) InputProblem(reason);
+            if (InputProblem!=null) InputProblem(reason,permissionDenied);
         }
         internal Preview() : this(null) { }
 
@@ -103,7 +103,7 @@ namespace WindowPeek
             genshin = String.Equals(processName, "YuanShen", StringComparison.OrdinalIgnoreCase) ||
                 String.Equals(processName, "GenshinImpact", StringComparison.OrdinalIgnoreCase);
             pointer = new MappedPointer(hwnd, genshin);
-            pointer.Rejected += delegate(string reason) { CancelInteraction(); ReportProblem(reason); };
+            pointer.Rejected += delegate(string reason,bool denied) { CancelInteraction(); ReportProblem(reason,denied); };
             if (!inputBound)
             {
                 if (gameInput == null) gameInput = new GamePointerSurface();
@@ -117,6 +117,7 @@ namespace WindowPeek
                     if (armed && !pendingClick) pendingClick = pointer.Press(content, p);
                 };
                 gameInput.Up += delegate(Point p) { if (pendingClick) CompleteClick(p); };
+                gameInput.Failed += delegate(string reason,bool denied) { CancelInteraction(); ReportProblem(reason,denied); };
                 gameInput.Cancelled += delegate(string reason) { CancelInteraction(); InputTrace.Write(reason); };
             }
             if (genshin) gameInput.TrackCursor(hwnd);
@@ -432,7 +433,7 @@ namespace WindowPeek
             if (pressedAction == PipAction.ClickOnce)
             {
                 pressed = false;
-                if (!armed && targetHigher) { ReportProblem(ElevationHint); return; }
+                if (!armed && targetHigher) { ReportProblem("目标窗口的权限高于 WindowPeek，Windows 阻止了小窗的鼠标和键盘输入。你可以继续观看画面。",true); return; }
                 armed = !armed;
                 paused = reportedHint = false;
                 if (armed && !gameInput.Arm(frame))
