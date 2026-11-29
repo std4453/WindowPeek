@@ -165,7 +165,7 @@ namespace WindowPeek
                 return;
             }
             StopWatching();
-            try { preview.Attach(item.Handle, item.ProcessName); }
+            try { preview.Attach(item.Handle, item.ProcessName, item.SessionGameMode); }
             catch (COMException ex)
             {
                 picker.Show();

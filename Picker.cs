@@ -12,6 +12,7 @@ namespace WindowPeek
         internal IntPtr Handle;
         internal uint ProcessId;
         internal string Title, ProcessName;
+        internal bool? SessionGameMode;
 
         internal static List<Target> ListWindows()
         {
@@ -53,6 +54,7 @@ namespace WindowPeek
         private readonly TableLayoutPanel layout = new TableLayoutPanel();
         private readonly Button refresh = new Button();
         private readonly Button start = new Button();
+        private readonly CheckBox gameMode = new CheckBox { Text = "游戏兼容模式", AutoSize = true, Enabled = false };
         internal event Action<Target> Selected;
         internal event Action AboutRequested;
 
@@ -66,10 +68,11 @@ namespace WindowPeek
 
             layout.Dock = DockStyle.Fill;
             layout.ColumnCount = 1;
-            layout.RowCount = 3;
+            layout.RowCount = 4;
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 52));
             layout.Controls.Add(new Label { Text = "选择要查看的窗口。切走时显示画中画，切回时自动收起。", AutoSize = true, Margin = new Padding(0, 0, 0, 10) }, 0, 0);
             list.Dock = DockStyle.Fill;
@@ -86,9 +89,18 @@ namespace WindowPeek
                 list.Columns[1].Width = width / 4;
                 list.Columns[0].Width = width - list.Columns[1].Width;
             };
-            list.SelectedIndexChanged += delegate { start.Enabled = list.SelectedItems.Count == 1; };
+            list.SelectedIndexChanged += delegate { UpdateSelection(); };
             list.DoubleClick += delegate { Choose(); };
             layout.Controls.Add(list, 0, 1);
+            gameMode.Click += delegate
+            {
+                Target item = SelectedTarget;
+                if (item == null) return;
+                bool saved = GameCompatibility.Save(item.ProcessName, gameMode.Checked);
+                item.SessionGameMode = saved ? (bool?)null : gameMode.Checked;
+                UpdateSelection();
+            };
+            layout.Controls.Add(gameMode, 0, 2);
 
             var actions = new TableLayoutPanel { Dock = DockStyle.Fill, Margin = Padding.Empty, ColumnCount = 3, RowCount = 1 };
             actions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
@@ -108,7 +120,7 @@ namespace WindowPeek
             actions.Controls.Add(about,0,0);
             actions.Controls.Add(refresh, 1, 0);
             actions.Controls.Add(start, 2, 0);
-            layout.Controls.Add(actions, 0, 2);
+            layout.Controls.Add(actions, 0, 3);
             Controls.Add(layout);
             AcceptButton = start;
             Load += delegate { SizeLayout(true); };
@@ -124,7 +136,8 @@ namespace WindowPeek
             layout.Padding = new Padding(pad);
             start.Size = refresh.Size = new Size(HoverBar.Px(106, dpi), buttonHeight);
             start.Margin = refresh.Margin = new Padding(gap, 0, 0, 0);
-            layout.RowStyles[2].Height = buttonHeight + gap * 2;
+            gameMode.Margin = new Padding(0, gap, 0, gap);
+            layout.RowStyles[3].Height = buttonHeight + gap * 2;
             MinimumSize = new Size(Math.Min(area.Width, HoverBar.Px(460,dpi)), Math.Min(area.Height, HoverBar.Px(290,dpi)));
             if (opening)
             {
@@ -145,7 +158,7 @@ namespace WindowPeek
             try
             {
                 list.Items.Clear();
-                start.Enabled = false;
+                UpdateSelection();
                 foreach (Target item in Target.ListWindows())
                 {
                     var row = new ListViewItem(item.Title);
@@ -157,10 +170,24 @@ namespace WindowPeek
             finally { list.EndUpdate(); }
         }
 
+        private Target SelectedTarget
+        {
+            get { return list.SelectedItems.Count == 1 ? (Target)list.SelectedItems[0].Tag : null; }
+        }
+
+        private void UpdateSelection()
+        {
+            Target item = SelectedTarget;
+            start.Enabled = gameMode.Enabled = item != null;
+            gameMode.Checked = item != null && (item.SessionGameMode ?? GameCompatibility.Read(item.ProcessName));
+            gameMode.Text = item != null && item.SessionGameMode.HasValue
+                ? "游戏兼容模式（无法保存，仅本次生效）" : "游戏兼容模式";
+        }
+
         private void Choose()
         {
-            if (list.SelectedItems.Count == 1 && Selected != null)
-                Selected((Target)list.SelectedItems[0].Tag);
+            Target item = SelectedTarget;
+            if (item != null && Selected != null) Selected(item);
         }
     }
 }

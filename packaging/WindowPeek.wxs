@@ -1,5 +1,5 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
-  <Package Name="WindowPeek" Manufacturer="WindowPeek contributors" Version="0.19.0"
+  <Package Name="WindowPeek" Manufacturer="WindowPeek contributors" Version="0.20.0"
            Language="1033" Scope="perUser" UpgradeCode="08B50B6D-EFC8-49C8-B9B1-7D11243DE04B">
     <MajorUpgrade DowngradeErrorMessage="A newer version of WindowPeek is already installed." />
     <MediaTemplate EmbedCab="yes" />

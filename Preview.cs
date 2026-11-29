@@ -19,7 +19,7 @@ namespace WindowPeek
         private readonly ToolTip tips = new ToolTip { ShowAlways = true, InitialDelay = 450 };
         private Rectangle frame, content, dragStart;
         private Size lastSourceSize;
-        private bool targetHigher, genshin, inputBound;
+        private bool targetHigher, gameMode, inputBound;
         private Point pressScreen;
         private bool displayed, customFrame, armed, dragging, pendingClick, pressed;
         private Edge dragEdge;
@@ -88,7 +88,7 @@ namespace WindowPeek
         private int Dpi { get { return Math.Max(96, (int)Native.GetDpiForWindow(Handle)); } }
         private int Px(int dip) { return HoverBar.Px(dip, Dpi); }
 
-        internal void Attach(IntPtr hwnd, string processName = null)
+        internal void Attach(IntPtr hwnd, string processName = null, bool? sessionGameMode = null)
         {
             Detach();
             CheckDwm(Native.DwmRegisterThumbnail(Handle, hwnd, out thumbnail));
@@ -100,9 +100,8 @@ namespace WindowPeek
             Native.GetWindowThreadProcessId(hwnd, out sourcePid);
             int selfLevel = IntegrityLevel.Read(selfPid);
             targetHigher = selfLevel >= 0 && IntegrityLevel.Read(sourcePid) > selfLevel;
-            genshin = String.Equals(processName, "YuanShen", StringComparison.OrdinalIgnoreCase) ||
-                String.Equals(processName, "GenshinImpact", StringComparison.OrdinalIgnoreCase);
-            pointer = new MappedPointer(hwnd, genshin);
+            gameMode = sessionGameMode ?? GameCompatibility.Read(processName);
+            pointer = new MappedPointer(hwnd, gameMode);
             pointer.Rejected += delegate(string reason,bool denied) { CancelInteraction(); ReportProblem(reason,denied); };
             if (!inputBound)
             {
@@ -120,7 +119,7 @@ namespace WindowPeek
                 gameInput.Failed += delegate(string reason,bool denied) { CancelInteraction(); ReportProblem(reason,denied); };
                 gameInput.Cancelled += delegate(string reason) { CancelInteraction(); InputTrace.Write(reason); };
             }
-            if (genshin) gameInput.TrackCursor(hwnd);
+            if (gameMode) gameInput.TrackCursor(hwnd);
             if (bar == null)
             {
                 bar = new HoverBar(Handle);
@@ -243,7 +242,7 @@ namespace WindowPeek
             {
                 reportedHint = true;
                 lastGrab = gameInput.GrabMode;
-                InputTrace.Write((lastGrab ? "3D 视角 · " : "原神操作 · 移出暂停，") + gameInput.ExitKey + " 退出");
+                InputTrace.Write((lastGrab ? "3D 视角 · " : "游戏操作 · 移出暂停，") + gameInput.ExitKey + " 退出");
             }
         }
 
@@ -252,7 +251,7 @@ namespace WindowPeek
         private void ResumeProjection()
         {
             Point point;
-            if (displayed && armed && paused && !endingProjection && genshin && Control.MouseButtons==MouseButtons.None &&
+            if (displayed && armed && paused && !endingProjection && gameMode && Control.MouseButtons==MouseButtons.None &&
                 gameInput.TryResumeAt(frame,out point) && content.Contains(point)) BeginProjection(point);
         }
 
@@ -377,11 +376,11 @@ namespace WindowPeek
             if (armed && !pendingClick && pointer != null)
             {
                 if (hot != PipAction.None) pointer.Leave();
-                else if (genshin && content.Contains(point) && Control.MouseButtons == MouseButtons.None)
+                else if (gameMode && content.Contains(point) && Control.MouseButtons == MouseButtons.None)
                 {
                     BeginProjection(point);
                 }
-                else if (!genshin && content.Contains(point))
+                else if (!gameMode && content.Contains(point))
                 {
                     if (paused && !BeginKeyboard()) return;
                     if (paused) InputTrace.Write("单次操作已恢复");
@@ -446,12 +445,12 @@ namespace WindowPeek
                 string prompt = "单次操作已开启 · 移出暂停，" + gameInput.ExitKey + " 退出";
                 InputTrace.Write(armed ? prompt : "单次操作已取消");
                 RefreshBar(e.Location);
-                if (armed && genshin) gameInput.AwaitOpeningRelease = true;
+                if (armed && gameMode) gameInput.AwaitOpeningRelease = true;
                 else if (armed) BeginKeyboard();
                 return;
             }
             bool attempting = pressedAction == PipAction.None && armed && content.Contains(e.Location);
-            if (attempting && genshin)
+            if (attempting && gameMode)
             {
                 CancelInteraction();
                 InputTrace.Write("请先将指针移入游戏画面，再点击。");

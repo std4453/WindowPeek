@@ -181,7 +181,7 @@ namespace WindowPeek
         internal bool Begin()
         {
             if (notified || !notifyActivation || foreground() == source) return true;
-            if (!Valid(source)) { if (Rejected != null) Rejected("原神窗口已经关闭。",false); return false; }
+            if (!Valid(source)) { if (Rejected != null) Rejected("目标窗口已经关闭。",false); return false; }
             GuiInfo state;
             observedForeground = 0;
             bool haveState=ReadState(out state);
