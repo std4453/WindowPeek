@@ -60,12 +60,13 @@ Get-FileHash .\WindowPeek.msi -Algorithm SHA256
 
 ## 从源码构建
 
-在 Windows 上下载 Release 对应的源码，或克隆仓库并检出对应标签。打开 PowerShell，在仓库根目录运行：
+应用的 C# 源码和 Windows 应用清单位于 `src/`，图标位于 `assets/`，MSI 安装包定义位于 `packaging/`。
+
+在 Windows PowerShell 中运行以下命令即可构建当前主分支。要构建某个发行版，可在运行构建脚本前检出对应的版本标签。
 
 ```powershell
 git clone https://github.com/std4453/WindowPeek.git
 cd WindowPeek
-git checkout v0.20.0
 .\build.cmd
 .\dist\WindowPeek.exe
 ```
